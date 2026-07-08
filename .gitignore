@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+.tox/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Windows
+desktop.ini
+ehthumbs.db
+$RECYCLE.BIN/
+
+# Logs (deployed instance writes these; not part of source)
+*.log
+
+# Build / dist
+build/
+dist/
+*.spec
+
+# Agent session bookkeeping (opencode / etc.)
+.omo/
+.opencode/
+.aider*
+.continue/
+
+# Local secrets / config overrides
+.env
+.env.local
+secrets.txt
+
+# NirSoft binary — fetched at deploy time, not committed
+SoundVolumeView.exe
+svv.zip
+readme.txt
+SoundVolumeView.chm
