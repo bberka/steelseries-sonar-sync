@@ -1,11 +1,33 @@
 """
 sonar_sync.pyw
 ==============
-Background daemon that keeps the Windows Default Playback Device in sync with
-SteelSeries Sonar's active hardware route. This makes a hardware volume knob
-(hardware mapped to the Windows default endpoint) keep adjusting the device
-the user actually hears, even when Sonar silently swaps the physical output
-between, e.g., Headset, JBL Flip 7, and Laptop Speakers.
+Background daemon that re-points the Windows Default Playback Device at
+whatever physical endpoint SteelSeries Sonar is currently routing to, so the
+hardware volume knob (and any other shortcut bound to the Windows default
+endpoint) controls the device the user is actually hearing.
+
+Why this matters
+----------------
+SteelSeries Sonar exposes four virtual audio devices (VADs) -- Sonar - Gaming,
+Sonar - Chat, Sonar - Media, Sonar - Microphone -- and routes each of them
+internally to one of the physical devices on the box (headset, Bluetooth
+speaker, laptop speakers, ...). Out of the box, Windows' Default Playback
+Device is "Sonar - Gaming", so the keyboard's volume keys only adjust the
+Gaming channel's volume. They do not adjust the speakers the user is hearing
+when listening to anything routed through a different Sonar channel.
+
+This daemon fixes that: it watches Sonar's per-channel routing and, whenever
+the watched channel's physical destination changes, it sets Windows' Default
+Multimedia + Default Communications devices to that physical device via
+NirSoft SoundVolumeView. The hardware knob now turns the speakers up and
+down regardless of which Sonar channel the audio is on.
+
+Side effect: SteelSeries GG will surface a yellow "Set Sonar devices as your
+default audio devices" warning every time Windows' default is moved away
+from a Sonar VAD. That warning has a "Click to auto set defaults" button
+which would undo what the daemon just did; ignore it. The daemon does not
+interact with that UI -- it only reads Sonar's read-only API and writes
+Windows' default via NirSoft.
 
 Operation
 ---------

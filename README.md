@@ -1,35 +1,74 @@
-# sonar-sync
+# steelseries-sonar-sync
 
-> Keep the Windows Default Playback Device in lockstep with SteelSeries Sonar's
-> active hardware route, so your keyboard's hardware volume knob keeps adjusting
-> the device you're actually hearing.
+> Keep the Windows Default Playback Device pointed at whatever physical
+> endpoint SteelSeries Sonar is currently routing to, so your hardware volume
+> knob and other Windows-default-bound shortcuts actually control what you're
+> hearing.
 
 ---
 
 ## Why this exists
 
-SteelSeries Sonar is a virtual audio device (VAD) that sits between every app on
-your machine and the real sound hardware. Its UI lets you flip the physical
-output between, say, your **Arctis Nova Pro Wireless** headset, your **JBL Flip
-7** Bluetooth speaker, and your laptop's **Realtek** speakers — instantly,
-without unplugging anything.
+SteelSeries Sonar sits between every app on your machine and your real sound
+hardware as a set of virtual audio devices (VADs): **Sonar - Gaming**,
+**Sonar - Chat**, **Sonar - Media**, **Sonar - Microphone**. Each VAD is a
+real Windows audio endpoint. Apps send their audio to one of those VADs (e.g.,
+a game sends to *Sonar - Gaming*); Sonar internally routes that VAD to one
+of the physical devices attached to your machine — your **Arctis Nova Pro
+Wireless** headset, your **JBL Flip 7** Bluetooth speaker, your laptop's
+**Realtek** speakers — and you can swap the routing instantly in the Sonar
+UI without unplugging anything.
 
-The catch: when Sonar swaps the physical destination, **Windows' Default
-Playback Device does not follow**. Windows still thinks the old device is
-default. That breaks two things:
+**The audio flows correctly.** That's not the problem. The problem is the
+**Windows Default Playback Device**:
 
-1. **Hardware volume knobs become useless.** Most keyboards (and many mice)
-   send volume-up / volume-down / mute as Windows Multimedia keys, which only
-   adjust whatever the *Windows default* is. After Sonar swaps the route, your
-   knob turns the volume on the wrong (silent) device.
-2. **Per-app default device routing falls back to the Windows default**, so
-   apps that don't go through Sonar end up on the wrong output too.
+- Out of the box, Windows' Default Playback Device is **Sonar - Gaming** (the
+  Sonar Gaming VAD), because that's the one SteelSeries' installer points
+  Windows at.
+- The Windows Multimedia keys your keyboard sends — volume up / down / mute —
+  only adjust whatever the *Windows default* is. So your hardware volume
+  knob only changes the volume of the *Sonar - Gaming* VAD itself, which is
+  only one of the four channels Sonar exposes.
+- Result: when you press the volume knob while listening to Spotify (which
+  goes through *Sonar - Media*), nothing audible happens. The knob is
+  adjusting the gaming channel, not the media channel, and not the physical
+  speakers.
+- Per-app default routing also defaults to whatever Windows' default is, so
+  any app that doesn't go through Sonar lands on the wrong endpoint too.
 
-`sonar_sync.pyw` is a tiny headless daemon that closes that gap. It polls
-Sonar's local HTTP API every 1.5 seconds and, the moment the active channel's
-hardware endpoint changes, invokes NirSoft's [SoundVolumeView] CLI to
+`steelseries-sonar-sync` watches Sonar's local HTTP API every 1.5 seconds.
+Whenever the channel we care about (`media` by default) is routed to a
+different physical device, it invokes NirSoft's [SoundVolumeView] CLI to
 re-point Windows' Default Multimedia **and** Default Communications devices
-at the new endpoint.
+at that physical device. Now the hardware volume knob actually turns the
+speakers up and down, regardless of which Sonar channel the audio is on,
+because Windows' default is the physical speakers themselves.
+
+### What Sonar will say, and why we ignore it
+
+The first time this daemon flips Windows' default from a *Sonar - \** VAD
+to a *physical* device, SteelSeries GG will surface a yellow warning that
+reads roughly:
+
+> **Sonar devices should be set as your default audio devices.**
+> Set Sonar devices as your default audio devices in your Windows sound
+> settings. *Click to auto set defaults*
+
+**Ignore this warning.** SteelSeries added it because, in their model, every
+app should be talking to one of their VADs so that Sonar can do its routing
+magic. By design, when Windows' default is a Sonar VAD, the knob works for
+the gaming channel. When Windows' default is a *physical* device, the knob
+works across all apps going to that device — which is what we actually want.
+
+The warning has a "Click to auto set defaults" button that would re-set
+Windows' default back to *Sonar - Gaming*. **Do not click it.** That would
+undo exactly what the daemon just did, and the next poll cycle would put
+the physical device back as default again — a fight you don't want.
+
+`steelseries-sonar-sync` does **not** interact with that warning. It only
+reads Sonar's `/classicRedirections` endpoint (a read-only API) and writes
+Windows' default via NirSoft's CLI. SteelSeries' UI is free to display its
+opinion; the daemon's job is just to keep Windows' default honest.
 
 [SoundVolumeView]: https://www.nirsoft.net/utils/sound_volume_view.html
 
@@ -39,11 +78,11 @@ at the new endpoint.
 
 ```
 +------------------+     GET /classicRedirections      +-------------------+
-|  sonar_sync.pyw  |  -------------------------------->|  Sonar HTTP API   |
-|  (1.5 s polling) |                                   |  (127.0.0.1:NNN)  |
+| sonar_sync.pyw   |  -------------------------------->|  Sonar HTTP API   |
+| (1.5 s polling)  |                                   |  (127.0.0.1:NNN)  |
 +--------+---------+                                   +-------------------+
          |
-         | deviceId changed?
+         | media.deviceId changed?
          v
 +--------+---------+    /SetDefault "{guid}" 1     +--------------------+
 | SoundVolumeView  |  ---------------------------->|  Windows audio     |
@@ -55,18 +94,20 @@ at the new endpoint.
    `C:\ProgramData\SteelSeries\SteelSeries Engine 3\coreProps.json` for the
    Engine's `ggEncryptedAddress` (the GG main webserver). It calls
    `https://<engine>/subApps` to find Sonar's advertised `webServerAddress`.
-   If for some reason Sonar isn't listed there, it falls back to scanning the
-   listening TCP ports owned by `SteelSeriesSonar.exe` via `netstat`.
-2. **Polling.** Every 1.5 s it `GET`s `<sonar>/classicRedirections`, which
-   returns one row per Sonar channel (`game`, `chat`, `media`, `aux`) with
-   the physical Windows audio endpoint GUID (`deviceId`) each is currently
-   routed to.
+   If Sonar isn't listed there (some GG builds race the Engine at boot),
+   it falls back to scanning the listening TCP ports owned by
+   `SteelSeriesSonar.exe` via `netstat`.
+2. **Polling.** Every 1.5 s the daemon `GET`s
+   `<sonar>/classicRedirections`, which returns one row per Sonar channel
+   (`game`, `chat`, `media`, `aux`) with the physical Windows audio endpoint
+   GUID (`deviceId`) each is currently routed to.
 3. **Detection.** It tracks the `media` channel's `deviceId`. (Override with
    the `SONAR_SYNC_CHANNEL` env var.) When the string changes from the
-   previous poll, it considers Sonar to have swapped.
-4. **Apply.** For each of the two default-device types NirSoft supports —
-   `1` (Multimedia) and `2` (Communications) — it shells out to
-   `SoundVolumeView.exe /SetDefault "{guid}" <type>`.
+   previous poll, Sonar has swapped where its output goes.
+4. **Apply.** For each of NirSoft's two default-device types — `1`
+   (Multimedia) and `2` (Communications) — it shells out to
+   `SoundVolumeView.exe /SetDefault "{guid}" <type>`. That overwrites
+   Windows' default with the physical device Sonar is now routing media to.
 5. **Loop.** Polls again next tick. Errors are logged and retried with
    exponential backoff (capped at 30 s). Sonar restarts are handled
    gracefully (the daemon re-runs discovery on the next error).
@@ -92,7 +133,7 @@ setx SONAR_SYNC_CHANNEL game
 ## Repository layout
 
 ```
-sonar-sync/
+steelseries-sonar-sync/
 ├── .gitignore
 ├── README.md
 ├── sonar_sync.pyw       # the daemon (rename to .py when editing)
@@ -105,8 +146,11 @@ sonar-sync/
 ```
 
 The deployed copies live in `C:\audio-tools\`. The repo is the source of
-truth; redeploy with `robocopy /MIR D:\Repos\bberka\sonar-sync C:\audio-tools`
-after a pull.
+truth; redeploy after a pull with:
+
+```powershell
+robocopy D:\Repos\bberka\steelseries-sonar-sync C:\audio-tools *.pyw *.py *.ps1 *.xml /XD .git
+```
 
 ---
 
@@ -137,7 +181,7 @@ you sign in.
 
    ```powershell
    New-Item -ItemType Directory -Path 'C:\audio-tools' -Force
-   Copy-Item -Path 'D:\Repos\bberka\sonar-sync\*' -Destination 'C:\audio-tools\' -Recurse -Force
+   Copy-Item -Path 'D:\Repos\bberka\steelseries-sonar-sync\*' -Destination 'C:\audio-tools\' -Recurse -Force
    # Download NirSoft SoundVolumeView into the same folder
    Invoke-WebRequest -Uri 'https://www.nirsoft.net/utils/soundvolumeview-x64.zip' -OutFile "$env:TEMP\svv.zip"
    Expand-Archive -Path "$env:TEMP\svv.zip" -DestinationPath 'C:\audio-tools\' -Force
@@ -162,7 +206,7 @@ you sign in.
    $shortcut.Save()
    ```
 
-4. Sign out and back in (or just run it once now to test:
+4. Sign out and back in, or just run it once now to test:
 
    ```powershell
    Start-Process 'C:\Users\berg\AppData\Local\Programs\Python\Python314\pythonw.exe' `
@@ -262,9 +306,15 @@ before/after snapshots of the API:
 ```
 
 Run it, press the hotkey, run it again. If the `media` row's GUID is
-unchanged, the hotkey is changing a different field (most likely the
-active Sonar VAD instead of the per-channel routing); see
+unchanged, the hotkey is changing a different field; see
 [Known limitations](#known-limitations).
+
+### Don't click Sonar's "auto set defaults" button
+
+See [What Sonar will say, and why we ignore it](#what-sonar-will-say-and-why-we-ignore-it).
+The button SteelSeries shows when it detects a non-Sonar default undoes
+exactly what this daemon just did. Click past it (or close it); the daemon
+will re-apply on the next poll.
 
 ---
 
@@ -297,6 +347,23 @@ script. `-RemoveTools` deletes the entire `C:\audio-tools` folder.
 
 ## Troubleshooting
 
+### Sonar shows the "Set Sonar devices as your default" warning on every
+poll cycle
+
+This happens if Sonar's UI is actively pushing back: the daemon re-points
+Windows at the physical device, Sonar's UI sees it, re-points it back to a
+Sonar VAD, and the daemon flips it again on the next tick. Solutions, in
+order of preference:
+
+- Click the warning's **X** to dismiss it instead of "auto set defaults".
+- Disable SteelSeries GG's "monitor default audio device" setting if it
+  exposes one (the wording varies by GG version).
+- Stop using this daemon — the volume knob will go back to only adjusting
+  the Sonar - Gaming VAD.
+
+The daemon itself does not loop faster than 1.5 s, so the warning will
+reappear at most ~once per 1.5 s if Sonar is actively fighting.
+
 ### "Sonar not in /subApps; scanning ports…"
 
 SteelSeries GG occasionally starts Sonar as a child process that doesn't
@@ -317,8 +384,8 @@ deviceId and keep polling.
 
 See [Verifying it works](#verifying-it-works). Most likely Sonar's hotkey
 isn't changing `/classicRedirections`. The fix is to watch a different
-endpoint or to additionally watch Windows' own "default render endpoint"
-and reapply on any change there.
+endpoint, or to also watch Windows' own "default render endpoint" and
+re-apply on any change there.
 
 ### "Access is denied" when creating the Task Scheduler entry
 
@@ -353,6 +420,9 @@ that the Startup shortcut isn't present, or vice versa.
   (`streaming` / `monitoring` sliders). For now the daemon targets classic
   mode; if you switch Sonar to streamer mode it'll just keep applying the
   last classic-mode device.
+- **SteelSeries' warning is unavoidable.** They will keep surfacing it as
+  long as Windows' default isn't a Sonar VAD. The daemon does not suppress
+  it; just don't click "auto set defaults". See [What Sonar will say](#what-sonar-will-say-and-why-we-ignore-it).
 - **NirSoft SoundVolumeView is unsigned.** Windows SmartScreen may warn the
   first time. NirSoft is a long-standing reputable utility author; click
   *More info → Run anyway*.
@@ -368,9 +438,9 @@ else is pure functions over the Sonar HTTP API.
 To iterate:
 
 ```powershell
-# Edit sonar_sync.pyw in D:\Repos\bberka\sonar-sync\
+# Edit sonar_sync.pyw in D:\Repos\bberka\steelseries-sonar-sync\
 # Mirror to deployed location
-Copy-Item 'D:\Repos\bberka\sonar-sync\sonar_sync.pyw' 'C:\audio-tools\sonar_sync.pyw' -Force
+Copy-Item 'D:\Repos\bberka\steelseries-sonar-sync\sonar_sync.pyw' 'C:\audio-tools\sonar_sync.pyw' -Force
 # Restart daemon
 Get-Process pythonw -ErrorAction SilentlyContinue | Where-Object { (Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)").CommandLine -like '*sonar_sync*' } | Stop-Process -Force
 Start-Process 'C:\Users\berg\AppData\Local\Programs\Python\Python314\pythonw.exe' -ArgumentList 'C:\audio-tools\sonar_sync.pyw'
